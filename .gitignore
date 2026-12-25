@@ -1,0 +1,25 @@
+# Build directories
+build/
+out/
+
+# Visual Studio
+.vs/
+.vscode/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+
+# Compiled files
+*.exe
+*.obj
+*.pdb
+*.ilk
+
+# Runtime data
+*.log
+*.db
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
