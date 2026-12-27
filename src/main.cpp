@@ -5,7 +5,10 @@
 #include <chrono>
 #include <utility>
 
-int main()
+#include <string_view>
+#include "GalaxyRenderer.h"
+
+int runConsoleTest()
 {
     try
     {
@@ -130,6 +133,19 @@ int main()
         std::cerr << "Error: " << e.what() << '\n';
         return 1;
     }
+
+    return 0;
+}
+
+int main(int argc, char* argv[])
+{
+    if (argc > 1 && std::string_view(argv[1]) == "--test")
+    {
+        return runConsoleTest();
+    }
+
+    GalaxyRenderer renderer;
+    renderer.run();
 
     return 0;
 }
