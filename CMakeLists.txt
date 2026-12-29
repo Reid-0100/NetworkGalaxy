@@ -33,3 +33,17 @@ target_link_libraries(NetworkGalaxy PRIVATE
     iphlpapi
     ws2_32
 )
+
+
+# Copy application assets after building
+add_custom_command(
+    TARGET NetworkGalaxy
+    POST_BUILD
+
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:NetworkGalaxy>/assets"
+
+    COMMENT "Copying application assets..."
+    VERBATIM
+)
