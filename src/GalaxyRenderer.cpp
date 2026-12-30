@@ -9,6 +9,11 @@
 #include <algorithm>
 #include <limits>
 
+#include <iostream>
+#include <unordered_set>
+#include <vector>
+#include <utility>
+
 GalaxyRenderer::GalaxyRenderer(GalaxySettings initialSettings)
     : settings(initialSettings)
 {
@@ -19,7 +24,6 @@ GalaxyRenderer::GalaxyRenderer(GalaxySettings initialSettings)
         settings.screenHeight,
         "Network Galaxy"
     );
-
     SetTargetFPS(settings.targetFPS);
 
     regularFont = loadFontWithFallback("Inter-Regular.ttf");
@@ -28,7 +32,7 @@ GalaxyRenderer::GalaxyRenderer(GalaxySettings initialSettings)
 
     initializeCamera();
     generateStars();
-    generatePlanets();
+
 }
 
 GalaxyRenderer::~GalaxyRenderer()
@@ -67,15 +71,48 @@ void GalaxyRenderer::initializeCamera()
 
 void GalaxyRenderer::run()
 {
+    networkWorker.start();
+
     while (!WindowShouldClose())
     {
         update();
         draw();
     }
+
+    networkWorker.stop();
 }
 
 void GalaxyRenderer::update()
 {
+
+    auto frame = networkWorker.getLatestFrame();
+
+    if (frame && frame->frameId != lastFrameId)
+    {
+        if (lastFrameId == 0)
+        {
+            generatePlanets(*frame);
+            updatePlanets(0.0f);
+        }
+        else
+        {
+            syncPlanets(*frame);
+        }
+
+        lastFrameId = frame->frameId;
+
+        overview = frame->overview;
+
+        std::cout
+            << "Frame: " << frame->frameId
+            << " | Processes: " << frame->overview.processCount
+            << " | TCP: " << frame->overview.totalConnections
+            << " | Added: " << frame->changes.added.size()
+            << " | Removed: " << frame->changes.removed.size()
+            << " | Changed: " << frame->changes.stateChanged.size()
+            << std::endl;
+    }
+
     float deltaTime = GetFrameTime();
 
     if (!hoveredPid.has_value() && !hoveredSun)
@@ -243,43 +280,9 @@ void GalaxyRenderer::drawOrbits()
     }
 }
 
-void GalaxyRenderer::generatePlanets()
+void GalaxyRenderer::generatePlanets(const NetworkFrame& frame)
 {
-    NetworkMonitor monitor;
-
-    auto connections = monitor.getConnections();
-
-    auto processes = monitor.groupByProcess(connections);
-
-    overview = {};
-
-    overview.totalConnections = connections.size();
-
-    for (const auto& connection : connections)
-    {
-        switch (connection.category)
-        {
-            case ConnectionCategory::Listening:
-                ++overview.listening;
-                break;
-
-            case ConnectionCategory::Connecting:
-                ++overview.connecting;
-                break;
-
-            case ConnectionCategory::Established:
-                ++overview.established;
-                break;
-
-            case ConnectionCategory::Closing:
-                ++overview.closing;
-                break;
-
-            default:
-                ++overview.other;
-                break;
-        }
-    }
+    const auto& processes = frame.processes;
 
     planets.clear();
     planets.reserve(processes.size());
@@ -312,7 +315,7 @@ void GalaxyRenderer::generatePlanets()
         planets.push_back(planet);
     }
 
-    overview.processCount = planets.size();
+
 
     std::sort(planets.begin(), planets.end(),
     [](const Planet& a, const Planet& b)
@@ -357,6 +360,173 @@ void GalaxyRenderer::generatePlanets()
             brightness(generator)
         );
     }
+}
+
+void GalaxyRenderer::addMissingPlanets(
+    const NetworkFrame& frame)
+{
+    if (settings.orbitCount <= 0 ||
+        settings.orbitSpacing <= 0.0f)
+    {
+        return;
+    }
+
+    std::unordered_set<std::uint32_t> existingPids;
+
+    existingPids.reserve(planets.size());
+
+    for (const auto& planet : planets)
+    {
+        existingPids.insert(planet.pid);
+    }
+
+    std::vector<std::uint32_t> missingPids;
+
+    for (const auto& [pid, process] : frame.processes)
+    {
+        if (pid != 0 && !existingPids.contains(pid))
+        {
+            missingPids.push_back(pid);
+        }
+    }
+
+    if (missingPids.empty())
+    {
+        return;
+    }
+
+    std::sort(missingPids.begin(), missingPids.end());
+
+    std::vector<std::vector<float>> orbitAngles(
+        settings.orbitCount
+    );
+
+    constexpr float fullCircle = 2.0f * PI;
+
+    for (const auto& planet : planets)
+    {
+        const int orbitIndex =
+            static_cast<int>(std::lround(
+                (planet.orbitRadius - settings.sunRadius)
+                / settings.orbitSpacing
+            )) - 1;
+
+        if (orbitIndex >= 0 &&
+            orbitIndex < settings.orbitCount)
+        {
+            float angle = std::fmod(
+                planet.orbitAngle, fullCircle
+            );
+
+            if (angle < 0.0f)
+            {
+                angle += fullCircle;
+            }
+
+            orbitAngles[orbitIndex].push_back(angle);
+        }
+    }
+
+    static std::mt19937 generator(std::random_device{}());
+
+    std::uniform_real_distribution<float> hue(
+        0.0f, 360.0f
+    );
+
+    std::uniform_real_distribution<float> saturation(
+        0.45f, 0.85f
+    );
+
+    std::uniform_real_distribution<float> brightness(
+        0.80f, 1.0f
+    );
+
+    for (const auto pid : missingPids)
+    {
+        const auto& process = frame.processes.at(pid);
+
+        auto orbitIt = std::min_element(
+            orbitAngles.begin(),
+            orbitAngles.end(),
+            [](const auto& a, const auto& b)
+            {
+                return a.size() < b.size();
+            }
+        );
+
+        const auto orbitIndex =
+            static_cast<std::size_t>(
+                orbitIt - orbitAngles.begin()
+            );
+
+        auto& angles = *orbitIt;
+
+        float newAngle = 0.0f;
+
+        if (!angles.empty())
+        {
+            std::sort(angles.begin(), angles.end());
+
+            float largestGap = 0.0f;
+
+            for (std::size_t i = 0; i < angles.size(); ++i)
+            {
+                const float current = angles[i];
+
+                const float next =
+                    (i + 1 < angles.size())
+                    ? angles[i + 1]
+                    : angles.front() + fullCircle;
+
+                const float gap = next - current;
+
+                if (gap > largestGap)
+                {
+                    largestGap = gap;
+
+                    newAngle = std::fmod(
+                        current + gap * 0.5f,
+                        fullCircle
+                    );
+                }
+            }
+        }
+
+        Planet planet{};
+
+        planet.pid = pid;
+        planet.processName = process.processName;
+        planet.connectionCount = process.connections.size();
+
+        const float count =
+            static_cast<float>(planet.connectionCount);
+
+        planet.radius =
+            (0.2f + std::log1p(count) * 0.15f)
+            * settings.planetScale;
+
+        planet.orbitRadius =
+            settings.sunRadius
+            + static_cast<float>(orbitIndex + 1)
+            * settings.orbitSpacing;
+
+        planet.orbitAngle = newAngle;
+
+        planet.orbitSpeed =
+            settings.rotationSpeed / planet.orbitRadius;
+
+        planet.color = ColorFromHSV(
+            hue(generator),
+            saturation(generator),
+            brightness(generator)
+        );
+
+        angles.push_back(newAngle);
+
+        planets.push_back(std::move(planet));
+    }
+
+    updatePlanets(0.0f);
 }
 
 void GalaxyRenderer::updatePlanets(float deltaTime)
@@ -714,4 +884,38 @@ void GalaxyRenderer::drawInfoCard(
 
         currentY += rowHeight;
     }
+}
+
+void GalaxyRenderer::syncPlanets(const NetworkFrame& frame)
+{
+    std::erase_if(planets, [&frame](const Planet& planet)
+    {
+        return !frame.processes.contains(planet.pid);
+    });
+
+    for (auto& planet : planets)
+    {
+        auto it = frame.processes.find(planet.pid);
+
+        if (it == frame.processes.end())
+        {
+            continue;
+        }
+
+        const auto& process = it->second;
+
+        planet.processName = process.processName;
+
+        planet.connectionCount = process.connections.size();
+
+        float count = static_cast<float>(
+            planet.connectionCount
+        );
+
+        planet.radius =
+            (0.2f + std::log1p(count) * 0.15f)
+            * settings.planetScale;
+    }
+
+    addMissingPlanets(frame);
 }

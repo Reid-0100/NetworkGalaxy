@@ -11,6 +11,10 @@
 
 #include "UITheme.h"
 
+#include "NetworkFrame.h"
+
+#include "NetworkWorker.h"
+
 struct Star
 {
     Vector3 position;
@@ -33,17 +37,7 @@ struct Planet
     Color color{};
 };
 
-struct NetworkOverview
-{
-    std::size_t processCount{};
-    std::size_t totalConnections{};
 
-    std::size_t listening{};
-    std::size_t connecting{};
-    std::size_t established{};
-    std::size_t closing{};
-    std::size_t other{};
-};
 
 struct InfoRow
 {
@@ -63,6 +57,10 @@ private:
     GalaxySettings settings{};
     Camera3D camera{};
 
+    NetworkWorker networkWorker;
+
+    std::uint64_t lastFrameId = 0;
+
     void initializeCamera();
     void update();
     void draw();
@@ -74,7 +72,9 @@ private:
 
     std::vector<Planet> planets;
 
-    void generatePlanets();
+    void generatePlanets(const NetworkFrame& frame);
+    void syncPlanets(const NetworkFrame& frame);
+    void addMissingPlanets(const NetworkFrame& frame);
     void updatePlanets(float deltaTime);
     void drawPlanets();
 

@@ -23,6 +23,7 @@ add_executable(NetworkGalaxy
     src/main.cpp
     src/NetworkMonitor.cpp
     src/GalaxyRenderer.cpp
+    src/NetworkWorker.cpp
 )
 
 target_include_directories(NetworkGalaxy PRIVATE include)
