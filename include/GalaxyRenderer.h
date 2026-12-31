@@ -27,6 +27,10 @@ struct Planet
     std::uint32_t pid{};
     std::string processName;
     std::size_t connectionCount{};
+    std::size_t tcpCount{};
+    std::size_t udpCount{};
+    std::size_t ipv4Count{};
+    std::size_t ipv6Count{};
 
     Vector3 position{};
     float radius{};
@@ -74,6 +78,12 @@ private:
 
     void generatePlanets(const NetworkFrame& frame);
     void syncPlanets(const NetworkFrame& frame);
+
+    void updatePlanetData(
+        Planet& planet,
+        const ProcessInfo& process
+    );
+
     void addMissingPlanets(const NetworkFrame& frame);
     void updatePlanets(float deltaTime);
     void drawPlanets();

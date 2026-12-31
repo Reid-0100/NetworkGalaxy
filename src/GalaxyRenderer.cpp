@@ -103,14 +103,6 @@ void GalaxyRenderer::update()
 
         overview = frame->overview;
 
-        std::cout
-            << "Frame: " << frame->frameId
-            << " | Processes: " << frame->overview.processCount
-            << " | TCP: " << frame->overview.totalConnections
-            << " | Added: " << frame->changes.added.size()
-            << " | Removed: " << frame->changes.removed.size()
-            << " | Changed: " << frame->changes.stateChanged.size()
-            << std::endl;
     }
 
     float deltaTime = GetFrameTime();
@@ -280,6 +272,50 @@ void GalaxyRenderer::drawOrbits()
     }
 }
 
+void GalaxyRenderer::updatePlanetData(
+    Planet& planet,
+    const ProcessInfo& process)
+{
+    planet.processName = process.processName;
+    planet.connectionCount = process.connections.size();
+
+    // Reset statistics
+    planet.tcpCount = 0;
+    planet.udpCount = 0;
+    planet.ipv4Count = 0;
+    planet.ipv6Count = 0;
+
+    // Calculate protocol statistics
+    for (const auto& connection : process.connections)
+    {
+        if (connection.protocol == TransportProtocol::Tcp)
+        {
+            ++planet.tcpCount;
+        }
+        else
+        {
+            ++planet.udpCount;
+        }
+
+        if (connection.ipVersion == IpVersion::V4)
+        {
+            ++planet.ipv4Count;
+        }
+        else
+        {
+            ++planet.ipv6Count;
+        }
+    }
+
+    // Calculate planet radius
+    const float count =
+        static_cast<float>(planet.connectionCount);
+
+    planet.radius =
+        (0.2f + std::log1p(count) * 0.15f)
+        * settings.planetScale;
+}
+
 void GalaxyRenderer::generatePlanets(const NetworkFrame& frame)
 {
     const auto& processes = frame.processes;
@@ -304,13 +340,7 @@ void GalaxyRenderer::generatePlanets(const NetworkFrame& frame)
         Planet planet;
 
         planet.pid = pid;
-        planet.processName = process.processName;
-        planet.connectionCount = process.connections.size();
-
-        float count = static_cast<float>(planet.connectionCount);
-
-        planet.radius = (0.2f + std::log1p(count) * 0.15f)
-                    * settings.planetScale;
+        updatePlanetData(planet, process);
 
         planets.push_back(planet);
     }
@@ -495,15 +525,7 @@ void GalaxyRenderer::addMissingPlanets(
         Planet planet{};
 
         planet.pid = pid;
-        planet.processName = process.processName;
-        planet.connectionCount = process.connections.size();
-
-        const float count =
-            static_cast<float>(planet.connectionCount);
-
-        planet.radius =
-            (0.2f + std::log1p(count) * 0.15f)
-            * settings.planetScale;
+        updatePlanetData(planet, process);
 
         planet.orbitRadius =
             settings.sunRadius
@@ -609,6 +631,7 @@ void GalaxyRenderer::handlePlanetHover()
     }
 }
 
+
 void GalaxyRenderer::drawTooltip()
 {
     if (!hoveredPid.has_value())
@@ -627,8 +650,30 @@ void GalaxyRenderer::drawTooltip()
             planet.processName,
             planet.color,
             {
-                {"Process ID", std::to_string(planet.pid)},
-                {"TCP Entries", std::to_string(planet.connectionCount)}
+                {
+                    "Process ID",
+                    std::to_string(planet.pid)
+                },
+                {
+                    "Network Entries",
+                    std::to_string(planet.connectionCount)
+                },
+                {
+                    "TCP",
+                    std::to_string(planet.tcpCount)
+                },
+                {
+                    "UDP",
+                    std::to_string(planet.udpCount)
+                },
+                {
+                    "IPv4",
+                    std::to_string(planet.ipv4Count)
+                },
+                {
+                    "IPv6",
+                    std::to_string(planet.ipv6Count)
+                }
             }
         );
 
@@ -652,8 +697,24 @@ void GalaxyRenderer::drawNetworkOverview()
                 std::to_string(overview.processCount)
             },
             {
-                "TCP Entries",
+                "Network Entries",
                 std::to_string(overview.totalConnections)
+            },
+            {
+                "TCP",
+                std::to_string(overview.tcpCount)
+            },
+            {
+                "UDP",
+                std::to_string(overview.udpCount)
+            },
+            {
+                "IPv4",
+                std::to_string(overview.ipv4Count)
+            },
+            {
+                "IPv6",
+                std::to_string(overview.ipv6Count)
             },
             {
                 "Listening",
@@ -676,7 +737,7 @@ void GalaxyRenderer::drawNetworkOverview()
                 theme.closing
             },
             {
-                "Other",
+                "Other TCP",
                 std::to_string(overview.other),
                 theme.other
             }
@@ -904,17 +965,7 @@ void GalaxyRenderer::syncPlanets(const NetworkFrame& frame)
 
         const auto& process = it->second;
 
-        planet.processName = process.processName;
-
-        planet.connectionCount = process.connections.size();
-
-        float count = static_cast<float>(
-            planet.connectionCount
-        );
-
-        planet.radius =
-            (0.2f + std::log1p(count) * 0.15f)
-            * settings.planetScale;
+        updatePlanetData(planet, process);
     }
 
     addMissingPlanets(frame);

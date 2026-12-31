@@ -11,6 +11,9 @@
 #include <tlhelp32.h>
 #include <memory>
 
+#include <utility>
+#include <type_traits>
+
 
 static std::string convertIpAddress(DWORD ip)
 {
@@ -25,6 +28,35 @@ static std::string convertIpAddress(DWORD ip)
     }
 
     return std::string(buffer);
+
+
+}
+
+static std::string convertIpv6Address(
+    const UCHAR* ip,
+    DWORD scopeId)
+{
+    char buffer[INET6_ADDRSTRLEN]{};
+
+    if (inet_ntop(
+            AF_INET6,
+            ip,
+            buffer,
+            sizeof(buffer)) == nullptr)
+    {
+        throw std::runtime_error(
+            "Failed to convert IPv6 address"
+        );
+    }
+
+    std::string address(buffer);
+
+    if (scopeId != 0)
+    {
+        address += "%" + std::to_string(ntohl(scopeId));
+    }
+
+    return address;
 }
 
 static ConnectionCategory classifyConnection(std::uint32_t state)
@@ -54,6 +86,219 @@ static ConnectionCategory classifyConnection(std::uint32_t state)
     }
 }
 
+static void collectTcp6(
+    std::vector<NetworkEntry>& connections)
+{
+    DWORD bufferSize = 0;
+
+    DWORD result = GetExtendedTcpTable(
+        nullptr,
+        &bufferSize,
+        FALSE,
+        AF_INET6,
+        TCP_TABLE_OWNER_PID_ALL,
+        0
+    );
+
+    if (result == ERROR_NOT_SUPPORTED)
+    {
+        return;
+    }
+
+    if (result != ERROR_INSUFFICIENT_BUFFER)
+    {
+        throw std::runtime_error(
+            "Failed to query TCP IPv6 table size"
+        );
+    }
+
+    std::vector<unsigned char> buffer(bufferSize);
+
+    constexpr int maxAttempts = 3;
+
+    for (int attempt = 0; attempt < maxAttempts; ++attempt)
+    {
+        result = GetExtendedTcpTable(
+            buffer.data(),
+            &bufferSize,
+            FALSE,
+            AF_INET6,
+            TCP_TABLE_OWNER_PID_ALL,
+            0
+        );
+
+        if (result != ERROR_INSUFFICIENT_BUFFER)
+        {
+            break;
+        }
+
+        buffer.resize(bufferSize);
+    }
+
+    if (result != NO_ERROR)
+    {
+        throw std::runtime_error(
+            "Failed to retrieve TCP IPv6 table: "
+            + std::to_string(result)
+        );
+    }
+
+    const auto* tcpTable =
+        reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(
+            buffer.data()
+        );
+
+    connections.reserve(
+        connections.size() + tcpTable->dwNumEntries
+    );
+
+    for (DWORD i = 0; i < tcpTable->dwNumEntries; ++i)
+    {
+        const auto& row = tcpTable->table[i];
+
+        NetworkEntry connection{};
+
+        connection.protocol = TransportProtocol::Tcp;
+        connection.ipVersion = IpVersion::V6;
+
+        connection.processId = row.dwOwningPid;
+        connection.state = row.dwState;
+
+        connection.category =
+            classifyConnection(connection.state);
+
+        connection.localAddress = convertIpv6Address(
+            row.ucLocalAddr,
+            row.dwLocalScopeId
+        );
+
+        connection.localPort = ntohs(
+            static_cast<std::uint16_t>(row.dwLocalPort)
+        );
+
+        if (row.dwState != MIB_TCP_STATE_LISTEN)
+        {
+            connection.remoteAddress = convertIpv6Address(
+                row.ucRemoteAddr,
+                row.dwRemoteScopeId
+            );
+
+            connection.remotePort = ntohs(
+                static_cast<std::uint16_t>(row.dwRemotePort)
+            );
+        }
+
+        connections.push_back(std::move(connection));
+    }
+}
+
+template <IpVersion Version>
+static void collectUdp(
+    std::vector<NetworkEntry>& connections)
+{
+    constexpr bool isIpv6 = Version == IpVersion::V6;
+
+    constexpr ULONG addressFamily =
+        isIpv6 ? AF_INET6 : AF_INET;
+
+    using UdpTable = std::conditional_t<
+        isIpv6,
+        MIB_UDP6TABLE_OWNER_PID,
+        MIB_UDPTABLE_OWNER_PID
+    >;
+
+    DWORD bufferSize = 0;
+
+    DWORD result = GetExtendedUdpTable(
+        nullptr,
+        &bufferSize,
+        FALSE,
+        addressFamily,
+        UDP_TABLE_OWNER_PID,
+        0
+    );
+
+    if (result == ERROR_NOT_SUPPORTED)
+    {
+        return;
+    }
+
+    if (result != ERROR_INSUFFICIENT_BUFFER)
+    {
+        throw std::runtime_error(
+            "Failed to query UDP table size: "
+            + std::to_string(result)
+        );
+    }
+
+    std::vector<unsigned char> buffer(bufferSize);
+
+    constexpr int maxAttempts = 3;
+
+    for (int attempt = 0; attempt < maxAttempts; ++attempt)
+    {
+        result = GetExtendedUdpTable(
+            buffer.data(),
+            &bufferSize,
+            FALSE,
+            addressFamily,
+            UDP_TABLE_OWNER_PID,
+            0
+        );
+
+        if (result != ERROR_INSUFFICIENT_BUFFER)
+        {
+            break;
+        }
+
+        buffer.resize(bufferSize);
+    }
+
+    if (result != NO_ERROR)
+    {
+        throw std::runtime_error(
+            "Failed to retrieve UDP table: "
+            + std::to_string(result)
+        );
+    }
+
+    const auto* udpTable =
+        reinterpret_cast<const UdpTable*>(buffer.data());
+
+    connections.reserve(
+        connections.size() + udpTable->dwNumEntries
+    );
+
+    for (DWORD i = 0; i < udpTable->dwNumEntries; ++i)
+    {
+        const auto& row = udpTable->table[i];
+
+        NetworkEntry connection{};
+
+        connection.protocol = TransportProtocol::Udp;
+        connection.ipVersion = Version;
+        connection.processId = row.dwOwningPid;
+
+        connection.localPort = ntohs(
+            static_cast<std::uint16_t>(row.dwLocalPort)
+        );
+
+        if constexpr (isIpv6)
+        {
+            connection.localAddress = convertIpv6Address(
+                row.ucLocalAddr,
+                row.dwLocalScopeId
+            );
+        }
+        else
+        {
+            connection.localAddress =
+                convertIpAddress(row.dwLocalAddr);
+        }
+
+        connections.push_back(std::move(connection));
+    }
+}
 
 std::vector<TcpConnection> NetworkMonitor::getConnections() const
 {
@@ -128,9 +373,14 @@ std::vector<TcpConnection> NetworkMonitor::getConnections() const
 
         connections.push_back(connection);
     }
+    collectTcp6(connections);
+
+    collectUdp<IpVersion::V4>(connections);
+    collectUdp<IpVersion::V6>(connections);
 
     return connections;
 }
+
 std::unordered_map<std::uint32_t, ProcessInfo>
 NetworkMonitor::groupByProcess(
     const std::vector<TcpConnection>& connections) const
@@ -192,7 +442,7 @@ std::string NetworkMonitor::getProcessName(
     {
         DWORD error = GetLastError();
 
-        return "Unknown (Error " 
+        return "Unknown (Error "
             + std::to_string(error) + ")";
     }
 
@@ -298,7 +548,7 @@ NetworkMonitor::getProcessSnapshot() const
 }
 
 ConnectionSnapshot NetworkMonitor::createSnapshot(
-    const std::vector<TcpConnection>& connections) const
+    const std::vector<NetworkEntry>& connections) const
 {
     ConnectionSnapshot snapshot;
 
@@ -311,10 +561,21 @@ ConnectionSnapshot NetworkMonitor::createSnapshot(
             connection.localAddress,
             connection.remoteAddress,
             connection.localPort,
-            connection.remotePort
+            connection.remotePort,
+            connection.protocol,
+            connection.ipVersion
         };
 
-        snapshot.insert_or_assign(key, connection);
+        auto [it, inserted] = snapshot.try_emplace(key);
+
+        if (inserted)
+        {
+            it->second.entry = connection;
+        }
+        else
+        {
+            ++it->second.count;
+        }
     }
 
     return snapshot;
@@ -326,28 +587,53 @@ ConnectionChanges NetworkMonitor::compareSnapshots(
 {
     ConnectionChanges changes;
 
-    for (const auto& [key, connection] : current)
+    // Detect added entries and TCP state changes
+    for (const auto& [key, now] : current)
     {
         auto it = previous.find(key);
 
-        if (it == previous.end())
+        const std::size_t before =
+            it == previous.end()
+            ? 0
+            : it->second.count;
+
+        if (now.count > before)
         {
-            changes.added.push_back(connection);
+            changes.added.insert(
+                changes.added.end(),
+                now.count - before,
+                now.entry
+            );
         }
-        else if (it->second.state != connection.state)
+
+        if (it != previous.end() &&
+            now.entry.protocol == TransportProtocol::Tcp &&
+            it->second.entry.state != now.entry.state)
         {
             changes.stateChanged.push_back({
-                it->second,
-                connection
+                it->second.entry,
+                now.entry
             });
         }
     }
 
-    for (const auto& [key, connection] : previous)
+    // Detect removed entries
+    for (const auto& [key, old] : previous)
     {
-        if (!current.contains(key))
+        auto it = current.find(key);
+
+        const std::size_t after =
+            it == current.end()
+            ? 0
+            : it->second.count;
+
+        if (old.count > after)
         {
-            changes.removed.push_back(connection);
+            changes.removed.insert(
+                changes.removed.end(),
+                old.count - after,
+                old.entry
+            );
         }
     }
 

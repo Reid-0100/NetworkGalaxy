@@ -91,8 +91,30 @@ void NetworkWorker::run(std::stop_token stopToken)
             }
 
             for (const auto& connection : connections)
+
             {
+                // Count IP versions
+                if (connection.ipVersion == IpVersion::V4)
+                {
+                    ++overview.ipv4Count;
+                }
+                else
+                {
+                    ++overview.ipv6Count;
+                }
+
+                // Count UDP endpoints
+                if (connection.protocol == TransportProtocol::Udp)
+                {
+                    ++overview.udpCount;
+                    continue;
+                }
+
+                // Count TCP connections
+                ++overview.tcpCount;
+
                 switch (connection.category)
+
                 {
                     case ConnectionCategory::Listening:
                         ++overview.listening;

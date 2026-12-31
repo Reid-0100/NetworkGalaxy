@@ -7,6 +7,8 @@
 #include <vector>
 #include <functional>
 
+#include <cstddef>
+
 enum class ConnectionCategory
 {
     Listening,
@@ -16,7 +18,19 @@ enum class ConnectionCategory
     Other
 };
 
-struct TcpConnection
+enum class TransportProtocol
+{
+    Tcp,
+    Udp
+};
+
+enum class IpVersion
+{
+    V4,
+    V6
+};
+
+struct NetworkEntry
 {
     std::string localAddress;
     std::string remoteAddress;
@@ -28,7 +42,12 @@ struct TcpConnection
     std::uint32_t state{};
 
     ConnectionCategory category{ConnectionCategory::Other};
+
+    TransportProtocol protocol{TransportProtocol::Tcp};
+    IpVersion ipVersion{IpVersion::V4};
 };
+
+using TcpConnection = NetworkEntry;
 
 struct ConnectionKey
 {
@@ -39,6 +58,9 @@ struct ConnectionKey
 
     std::uint16_t localPort{};
     std::uint16_t remotePort{};
+
+    TransportProtocol protocol{TransportProtocol::Tcp};
+    IpVersion ipVersion{IpVersion::V4};
 
     bool operator==(const ConnectionKey& other) const = default;
 };
@@ -62,6 +84,9 @@ struct ConnectionKeyHash
         combine(std::hash<std::uint16_t>{}(key.localPort));
         combine(std::hash<std::uint16_t>{}(key.remotePort));
 
+        combine(std::hash<TransportProtocol>{}(key.protocol));
+        combine(std::hash<IpVersion>{}(key.ipVersion));
+
         return hash;
     }
 };
@@ -74,9 +99,15 @@ struct ProcessInfo
 };
 
 
+struct SnapshotEntry
+{
+    NetworkEntry entry;
+    std::size_t count{1};
+};
+
 using ConnectionSnapshot = std::unordered_map<
     ConnectionKey,
-    TcpConnection,
+    SnapshotEntry,
     ConnectionKeyHash
 >;
 
